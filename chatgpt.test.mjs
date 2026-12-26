@@ -3,6 +3,28 @@ import test from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { askOpenAI, parseCli, runChat } from "./chatgpt.mjs";
 
+test("chat remembers replies until /clear or the end of the session", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push(JSON.parse(request.body).messages);
+    return Response.json({ choices: [{ message: { content: "Blue" } }] });
+  });
+  const output = new PassThrough();
+  const input = Readable.from(["Pick a color\nWhy?\n/clear\nHello\nexit\n"]);
+  await runChat("test-key", {}, input, output);
+  await runChat("test-key", {}, Readable.from(["New chat\n"]), output);
+  assert.deepEqual(requests, [
+    [{ role: "user", content: "Pick a color" }],
+    [
+      { role: "user", content: "Pick a color" },
+      { role: "assistant", content: "Blue" },
+      { role: "user", content: "Why?" },
+    ],
+    [{ role: "user", content: "Hello" }],
+    [{ role: "user", content: "New chat" }],
+  ]);
+});
+
 test("chat skips blanks, recovers from errors and stops at exit", async (t) => {
   const options = parseCli(["--chat", "--model", "test-model", "--tokens", "200"]);
   assert.equal(options.chat, true);

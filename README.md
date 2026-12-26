@@ -17,7 +17,20 @@ After setting `OPENAI_API_KEY`, start a session with the same model and token op
 node chatgpt.mjs --chat --tokens 200
 ```
 
-At the `You:` prompt, type a question and press Enter. Each question is independent. If a request fails, you can try again at the next prompt. Type `exit` or press Ctrl+D to quit.
+At the `You:` prompt, type a question and press Enter. Try a follow-up that refers to the first answer.
+
+```text
+You: What is the capital of Japan?
+AI: Tokyo.
+You: Which island is it on?
+AI: Honshu.
+You: /clear
+Conversation cleared.
+```
+
+Each follow-up sends the previous successful questions and answers to OpenAI along with your new question. Longer conversations use more input tokens. If a request fails, you can retry without adding the failed turn to history.
+
+Type `/clear` to start fresh with the same settings. Type `exit` or press Ctrl+D to quit. The CLI keeps history in memory only for the current session.
 
 ## Choose the model and token limit
 

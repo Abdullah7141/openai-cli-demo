@@ -30,7 +30,8 @@ export function parseCli(args) {
   return { prompt, chat: values.chat, model: values.model, tokens };
 }
 
-export async function askOpenAI(prompt, apiKey, { model = "gpt-4o-mini", tokens = 1024 } = {}) {
+export async function askOpenAI(prompt, apiKey, options = {}, history = []) {
+  const { model = "gpt-4o-mini", tokens = 1024 } = options;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -40,7 +41,7 @@ export async function askOpenAI(prompt, apiKey, { model = "gpt-4o-mini", tokens 
     body: JSON.stringify({
       model,
       max_completion_tokens: tokens,
-      messages: [{ role: "user", content: prompt }],
+      messages: [...history, { role: "user", content: prompt }],
     }),
     signal: AbortSignal.timeout(60_000),
   });
@@ -57,14 +58,19 @@ export async function askOpenAI(prompt, apiKey, { model = "gpt-4o-mini", tokens 
 
 export async function runChat(apiKey, options, input = process.stdin, output = process.stdout) {
   const lines = createInterface({ input, output, prompt: "You: " });
-  output.write("OpenAI CLI · Type exit to quit.\n");
+  const history = [];
+  output.write("OpenAI CLI · Type /clear to reset the conversation or exit to quit.\n");
   lines.prompt();
   for await (const line of lines) {
     const prompt = line.trim();
     if (prompt.toLowerCase() === "exit") break;
-    if (prompt) {
+    if (prompt === "/clear") {
+      history.length = 0;
+      output.write("Conversation cleared.\n");
+    } else if (prompt) {
       try {
-        const reply = await askOpenAI(prompt, apiKey, options);
+        const reply = await askOpenAI(prompt, apiKey, options, history);
+        history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
         output.write(`AI: ${reply}\n`);
       } catch (error) {
         output.write(`Error: ${error.message}\n`);
