@@ -1,6 +1,6 @@
 # OpenAI CLI Demo
 
-Ask one question from your terminal and print the answer using Node.js and the OpenAI Chat Completions API. The script uses built-in `fetch` and requires no npm packages.
+Ask a single question or start an interactive terminal chat using Node.js and the OpenAI Chat Completions API. The script uses built-in `fetch` and requires no npm packages.
 
 ### Example session
 
@@ -8,6 +8,16 @@ Ask one question from your terminal and print the answer using Node.js and the O
 $ node chatgpt.mjs "What does API stand for?"
 Application Programming Interface.
 ```
+
+## Interactive chat
+
+After setting `OPENAI_API_KEY`, start a session with the same model and token options available for single questions.
+
+```sh
+node chatgpt.mjs --chat --tokens 200
+```
+
+At the `You:` prompt, type a question and press Enter. Each question is independent. If a request fails, you can try again at the next prompt. Type `exit` or press Ctrl+D to quit.
 
 ## Choose the model and token limit
 

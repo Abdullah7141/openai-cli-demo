@@ -1,13 +1,15 @@
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const usage = 'Usage: node chatgpt.mjs "your question" [--model ID] [--tokens N]';
+const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--model ID] [--tokens N]';
 
 export function parseCli(args) {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
     options: {
+      chat: { type: "boolean" },
       model: { type: "string" },
       tokens: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -16,7 +18,7 @@ export function parseCli(args) {
   if (values.help) return { help: true };
 
   const prompt = positionals.join(" ").trim();
-  if (!prompt) throw new Error(usage);
+  if (values.chat ? positionals.length > 0 : !prompt) throw new Error(usage);
   if (values.model !== undefined && !/^\S+$/.test(values.model)) {
     throw new Error("--model requires a model ID without spaces.");
   }
@@ -25,7 +27,7 @@ export function parseCli(args) {
       (!/^\d+$/.test(values.tokens) || !Number.isSafeInteger(tokens) || tokens < 1)) {
     throw new Error("--tokens requires a positive whole number.");
   }
-  return { prompt, model: values.model, tokens };
+  return { prompt, chat: values.chat, model: values.model, tokens };
 }
 
 export async function askOpenAI(prompt, apiKey, { model = "gpt-4o-mini", tokens = 1024 } = {}) {
@@ -53,6 +55,26 @@ export async function askOpenAI(prompt, apiKey, { model = "gpt-4o-mini", tokens 
   return reply;
 }
 
+export async function runChat(apiKey, options, input = process.stdin, output = process.stdout) {
+  const lines = createInterface({ input, output, prompt: "You: " });
+  output.write("OpenAI CLI · Type exit to quit.\n");
+  lines.prompt();
+  for await (const line of lines) {
+    const prompt = line.trim();
+    if (prompt.toLowerCase() === "exit") break;
+    if (prompt) {
+      try {
+        const reply = await askOpenAI(prompt, apiKey, options);
+        output.write(`AI: ${reply}\n`);
+      } catch (error) {
+        output.write(`Error: ${error.message}\n`);
+      }
+    }
+    if (!lines.closed) lines.prompt();
+  }
+  output.write("Goodbye!\n");
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const options = parseCli(process.argv.slice(2));
@@ -61,7 +83,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else {
       const apiKey = process.env.OPENAI_API_KEY?.trim();
       if (!apiKey) throw new Error("Set OPENAI_API_KEY before running this script.");
-      console.log(await askOpenAI(options.prompt, apiKey, options));
+      if (options.chat) {
+        await runChat(apiKey, options);
+      } else {
+        console.log(await askOpenAI(options.prompt, apiKey, options));
+      }
     }
   } catch (error) {
     console.error(error.message);

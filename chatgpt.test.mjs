@@ -1,6 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { askOpenAI, parseCli } from "./chatgpt.mjs";
+import { PassThrough, Readable } from "node:stream";
+import { askOpenAI, parseCli, runChat } from "./chatgpt.mjs";
+
+test("chat skips blanks, recovers from errors and stops at exit", async (t) => {
+  const options = parseCli(["--chat", "--model", "test-model", "--tokens", "200"]);
+  assert.equal(options.chat, true);
+  assert.throws(() => parseCli(["--chat", "Hello"]), /Usage/);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push(JSON.parse(request.body));
+    if (requests.length === 1) throw new Error("Offline");
+    return Response.json({ choices: [{ message: { content: "Welcome" } }] });
+  });
+  const output = new PassThrough();
+  let transcript = "";
+  output.on("data", chunk => { transcript += chunk; });
+  const input = Readable.from(["\nHello\nRetry\nexit\nIgnored\n"]);
+  await runChat("test-key", options, input, output);
+  assert.match(transcript, /Error: Offline/);
+  assert.match(transcript, /AI: Welcome/);
+  assert.match(transcript, /Goodbye!/);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], {
+    model: "test-model",
+    max_completion_tokens: 200,
+    messages: [{ role: "user", content: "Retry" }],
+  });
+});
 
 test("passes custom settings to the API and keeps flags out of the prompt", async (t) => {
   const cli = parseCli(["--model", "test-model", "Explain", "AI", "--tokens", "200"]);
