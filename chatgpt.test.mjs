@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { askOpenAI } from "./chatgpt.mjs";
+import { askOpenAI, parseCli } from "./chatgpt.mjs";
+
+test("passes custom settings to the API and keeps flags out of the prompt", async (t) => {
+  const cli = parseCli(["--model", "test-model", "Explain", "AI", "--tokens", "200"]);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.deepEqual(JSON.parse(options.body), {
+      model: "test-model",
+      max_completion_tokens: 200,
+      messages: [{ role: "user", content: "Explain AI" }],
+    });
+    return Response.json({ choices: [{ message: { content: "OK" } }] });
+  });
+  await askOpenAI(cli.prompt, "test-key", cli);
+});
+
+test("rejects invalid options before sending a request", () => {
+  for (const value of ["0", "-1", "2.5", "1e3", "abc", "9007199254740992"]) {
+    assert.throws(() => parseCli(["Hello", "--tokens=" + value]), /--tokens/);
+  }
+  assert.throws(() => parseCli(["Hello", "--model", " "]), /--model/);
+  assert.throws(() => parseCli(["Hello", "--tokens"]), /--tokens/);
+  assert.throws(() => parseCli(["Hello", "--unknown"]), /--unknown/);
+});
 
 test("sends the question and prints only the assistant's text", async (t) => {
   const prompt = "What does API stand for?";

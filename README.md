@@ -9,6 +9,21 @@ $ node chatgpt.mjs "What does API stand for?"
 Application Programming Interface.
 ```
 
+## Choose the model and token limit
+
+```sh
+node chatgpt.mjs "Explain AI" --model gpt-4o-mini --tokens 200
+```
+
+Both flags are optional. Use either one on its own or combine them.
+
+| Flag | Default | What it controls |
+| --- | --- | --- |
+| `--model` | `gpt-4o-mini` | The Chat Completions model ID to send with the request |
+| `--tokens` | `1024` | Maximum completion tokens, given as a positive whole number |
+
+Run `node chatgpt.mjs --help` for the command syntax. To ask about a flag literally, put the question after `--`, as in `node chatgpt.mjs -- "--tokens means what?"`.
+
 ## How the request works
 
 ```mermaid
