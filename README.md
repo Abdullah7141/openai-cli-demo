@@ -9,6 +9,17 @@ $ node chatgpt.mjs "What does API stand for?"
 Application Programming Interface.
 ```
 
+## Set a custom system prompt
+
+Use `--system` to give the assistant a role or specify how it should answer.
+
+```sh
+node chatgpt.mjs "What is a closure?" --system "Explain with one short JavaScript example."
+node chatgpt.mjs --chat --stream --system "Act as an interview coach. Ask one question at a time."
+```
+
+The CLI sends these instructions before the conversation on every request. They stay active after `/clear` and `/load`. Saved JSON contains only questions and answers, so pass `--system` again when starting a new session.
+
 ## Stream replies
 
 Add `--stream` to see text as it arrives. Use it with a single question or throughout a chat.

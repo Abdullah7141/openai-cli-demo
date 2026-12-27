@@ -6,6 +6,42 @@ import test from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { askOpenAI, parseCli, runChat } from "./chatgpt.mjs";
 
+test("single prompts accept instructions separately from the question", async (t) => {
+  const options = parseCli(["Explain closures", "--system", "  Use examples.  "]);
+  assert.throws(() => parseCli(["Hello", "--system", " "]), /--system/);
+  assert.throws(() => parseCli(["Hello", "--system"]), /--system/);
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.deepEqual(JSON.parse(request.body).messages, [
+      { role: "system", content: "Use examples." },
+      { role: "user", content: "Explain closures" },
+    ]);
+    return Response.json({ choices: [{ message: { content: "OK" } }] });
+  });
+  await askOpenAI(options.prompt, "test-key", options);
+});
+
+test("streamed chat keeps one system prompt across clear and load without saving it", async (t) => {
+  const historyDir = await mkdtemp(join(tmpdir(), "cli-system-"));
+  t.after(() => rm(historyDir, { recursive: true, force: true }));
+  const options = parseCli(["--chat", "--stream", "--system", "Be concise."]);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push(JSON.parse(request.body).messages);
+    return new Response(streamEvent("OK") + "data: [DONE]\n\n");
+  });
+  const input = Readable.from(["First\n/save\n/clear\nSecond\n/load\nThird\nexit\n"]);
+  await runChat("test-key", { ...options, historyDir }, input, new PassThrough());
+  const system = { role: "system", content: "Be concise." };
+  const first = { role: "user", content: "First" };
+  const history = [first, { role: "assistant", content: "OK" }];
+  assert.deepEqual(JSON.parse(await readFile(join(historyDir, "default.json"), "utf8")), history);
+  assert.deepEqual(requests, [
+    [system, first],
+    [system, { role: "user", content: "Second" }],
+    [system, ...history, { role: "user", content: "Third" }],
+  ]);
+});
+
 test("saved chats resume across sessions and invalid loads preserve context", async (t) => {
   const historyDir = await mkdtemp(join(tmpdir(), "cli-history-"));
   t.after(() => rm(historyDir, { recursive: true, force: true }));

@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--stream] [--model ID] [--tokens N]';
+const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--system "instructions"] [--stream] [--model ID] [--tokens N]';
 
 export function parseCli(args) {
   const { values, positionals } = parseArgs({
@@ -14,6 +14,7 @@ export function parseCli(args) {
     options: {
       chat: { type: "boolean" },
       stream: { type: "boolean" },
+      system: { type: "string" },
       model: { type: "string" },
       tokens: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -31,7 +32,9 @@ export function parseCli(args) {
       (!/^\d+$/.test(values.tokens) || !Number.isSafeInteger(tokens) || tokens < 1)) {
     throw new Error("--tokens requires a positive whole number.");
   }
-  return { prompt, chat: values.chat, stream: values.stream, model: values.model, tokens };
+  const system = values.system?.trim();
+  if (system === "") throw new Error("--system requires non-empty instructions.");
+  return { prompt, chat: values.chat, stream: values.stream, model: values.model, tokens, system };
 }
 
 async function readStream(body, onText) {
@@ -60,6 +63,8 @@ async function readStream(body, onText) {
 
 export async function askOpenAI(prompt, apiKey, options = {}, history = [], onText) {
   const { model = "gpt-4o-mini", tokens = 1024 } = options;
+  const messages = [...history, { role: "user", content: prompt }];
+  if (options.system) messages.unshift({ role: "system", content: options.system });
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -70,7 +75,7 @@ export async function askOpenAI(prompt, apiKey, options = {}, history = [], onTe
       model,
       stream: options.stream,
       max_completion_tokens: tokens,
-      messages: [...history, { role: "user", content: prompt }],
+      messages,
     }),
     signal: AbortSignal.timeout(60_000),
   });
