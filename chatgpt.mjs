@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--model ID] [--tokens N]';
+const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--stream] [--model ID] [--tokens N]';
 
 export function parseCli(args) {
   const { values, positionals } = parseArgs({
@@ -10,6 +10,7 @@ export function parseCli(args) {
     allowPositionals: true,
     options: {
       chat: { type: "boolean" },
+      stream: { type: "boolean" },
       model: { type: "string" },
       tokens: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -27,10 +28,34 @@ export function parseCli(args) {
       (!/^\d+$/.test(values.tokens) || !Number.isSafeInteger(tokens) || tokens < 1)) {
     throw new Error("--tokens requires a positive whole number.");
   }
-  return { prompt, chat: values.chat, model: values.model, tokens };
+  return { prompt, chat: values.chat, stream: values.stream, model: values.model, tokens };
 }
 
-export async function askOpenAI(prompt, apiKey, options = {}, history = []) {
+async function readStream(body, onText) {
+  if (!body) throw new Error("The API returned no stream.");
+  let pending = "";
+  let reply = "";
+  // A network chunk can split a UTF-8 character or contain several event lines.
+  for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+    const lines = (pending + chunk).split("\n");
+    pending = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (payload === "[DONE]") return reply;
+      const event = JSON.parse(payload);
+      if (event.error) throw new Error(event.error.message ?? "Streaming failed.");
+      const text = event.choices?.[0]?.delta?.content;
+      if (text) {
+        reply += text;
+        onText?.(text);
+      }
+    }
+  }
+  throw new Error("The stream ended before the reply was complete.");
+}
+
+export async function askOpenAI(prompt, apiKey, options = {}, history = [], onText) {
   const { model = "gpt-4o-mini", tokens = 1024 } = options;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -40,20 +65,39 @@ export async function askOpenAI(prompt, apiKey, options = {}, history = []) {
     },
     body: JSON.stringify({
       model,
+      stream: options.stream,
       max_completion_tokens: tokens,
       messages: [...history, { role: "user", content: prompt }],
     }),
     signal: AbortSignal.timeout(60_000),
   });
 
-  const data = await response.json();
   if (!response.ok) {
+    const data = await response.json();
     throw new Error(data.error?.message ?? `HTTP ${response.status}`);
   }
 
-  const reply = data.choices?.[0]?.message?.content;
+  const reply = options.stream
+    ? await readStream(response.body, onText)
+    : (await response.json()).choices?.[0]?.message?.content;
   if (!reply?.trim()) throw new Error("The API returned no text.");
   return reply;
+}
+
+async function printReply(prompt, apiKey, options, history, output) {
+  let started = false;
+  function writeText(text) {
+    if (!started && options.chat) output.write("AI: ");
+    started = true;
+    output.write(text);
+  }
+  try {
+    const reply = await askOpenAI(prompt, apiKey, options, history, writeText);
+    if (!options.stream) writeText(reply);
+    return reply;
+  } finally {
+    if (started) output.write("\n");
+  }
 }
 
 export async function runChat(apiKey, options, input = process.stdin, output = process.stdout) {
@@ -69,9 +113,8 @@ export async function runChat(apiKey, options, input = process.stdin, output = p
       output.write("Conversation cleared.\n");
     } else if (prompt) {
       try {
-        const reply = await askOpenAI(prompt, apiKey, options, history);
+        const reply = await printReply(prompt, apiKey, options, history, output);
         history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
-        output.write(`AI: ${reply}\n`);
       } catch (error) {
         output.write(`Error: ${error.message}\n`);
       }
@@ -92,7 +135,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (options.chat) {
         await runChat(apiKey, options);
       } else {
-        console.log(await askOpenAI(options.prompt, apiKey, options));
+        await printReply(options.prompt, apiKey, options, [], process.stdout);
       }
     }
   } catch (error) {

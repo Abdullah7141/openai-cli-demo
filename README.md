@@ -9,6 +9,17 @@ $ node chatgpt.mjs "What does API stand for?"
 Application Programming Interface.
 ```
 
+## Stream replies
+
+Add `--stream` to see text as it arrives. Use it with a single question or throughout a chat.
+
+```sh
+node chatgpt.mjs "Explain recursion with an example" --stream
+node chatgpt.mjs --chat --stream --tokens 200
+```
+
+With streaming enabled, the CLI reads text from each event and prints it immediately. If the connection drops, any partial answer stays visible but the failed exchange is excluded from chat history. Without the flag, the CLI prints the full reply at once.
+
 ## Interactive chat
 
 After setting `OPENAI_API_KEY`, start a session with the same model and token options available for single questions.

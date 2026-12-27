@@ -97,3 +97,58 @@ test("reports the API error when authentication fails", async (t) => {
   );
   await assert.rejects(askOpenAI("Hello", "test-key"), /Invalid API key/);
 });
+
+function streamEvent(content) {
+  const data = { choices: [{ delta: { content } }] };
+  return `data: ${JSON.stringify(data)}\r\n\r\n`;
+}
+
+test("streaming emits text before completion and decodes split UTF-8", async (t) => {
+  const options = parseCli(["Hello", "--stream"]);
+  const events = [];
+  const bytes = new TextEncoder().encode(streamEvent("Hi 🌍"));
+  const split = bytes.indexOf(0xf0) + 1;
+  let bodyController;
+  const body = new ReadableStream({
+    start(controller) {
+      bodyController = controller;
+      controller.enqueue(bytes.slice(0, split));
+      controller.enqueue(bytes.slice(split));
+    },
+  });
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(JSON.parse(request.body).stream, true);
+    return new Response(body);
+  });
+  const reply = await askOpenAI(options.prompt, "test-key", options, [], text => {
+    events.push(text);
+    if (events.length === 1) {
+      assert.equal(text, "Hi 🌍");
+      bodyController.enqueue(new TextEncoder().encode(streamEvent("!") + "data: [DONE]\n\n"));
+      bodyController.close();
+    }
+  });
+  assert.deepEqual(events, ["Hi 🌍", "!"]);
+  assert.equal(reply, "Hi 🌍!");
+});
+
+test("streamed chat saves complete replies once and recovers from a dropped stream", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push(JSON.parse(request.body).messages);
+    if (requests.length === 2) return new Response(streamEvent("Partial"));
+    return new Response(streamEvent("Good") + streamEvent(" day") + "data: [DONE]\n\n");
+  });
+  const input = Readable.from(["Hello\nDropped\nRetry\nexit\n"]);
+  const output = new PassThrough();
+  let transcript = "";
+  output.on("data", chunk => { transcript += chunk; });
+  await runChat("test-key", parseCli(["--chat", "--stream"]), input, output);
+  assert.equal(transcript.match(/Good day/g)?.length, 2);
+  assert.match(transcript, /AI: Partial\nError: The stream ended/);
+  assert.deepEqual(requests[2], [
+    { role: "user", content: "Hello" },
+    { role: "assistant", content: "Good day" },
+    { role: "user", content: "Retry" },
+  ]);
+});
