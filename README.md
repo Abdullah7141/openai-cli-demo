@@ -49,21 +49,28 @@ Run `node chatgpt.mjs --help` for the command syntax. To ask about a flag litera
 
 ## How the request works
 
+This diagram shows what happens when you ask a single question. In interactive chat, you can retry after an API error.
+
 ```mermaid
-sequenceDiagram
-    participant T as Terminal
-    participant N as Node.js
-    participant A as OpenAI API
-    T->>N: Question
-    N->>N: Check prompt and API key
-    N->>A: POST /v1/chat/completions
-    alt Success
-        A-->>N: JSON with assistant message
-        N-->>T: Print the answer
-    else API error
-        A-->>N: HTTP error and message
-        N-->>T: Show the error and exit with code 1
-    end
+flowchart TD
+    A["👤 You type a question in the terminal"]
+    B["⚙️ Node.js checks your question and API key"]
+    C["📤 Node.js sends your question to OpenAI"]
+    D["🤖 OpenAI processes your question"]
+    E{"Was the request successful?"}
+    F["✅ OpenAI returns an answer"]
+    G["💬 The terminal displays the answer"]
+    H["❌ OpenAI returns an error"]
+    I["⚠️ The CLI displays the error and exits with code 1"]
+
+    A --> B --> C --> D --> E
+    E -->|Yes| F --> G
+    E -->|No| H --> I
+
+    style F fill:#166534,color:#fff
+    style G fill:#166534,color:#fff
+    style H fill:#991b1b,color:#fff
+    style I fill:#991b1b,color:#fff
 ```
 
 The script reads `OPENAI_API_KEY` from the environment and sends it in the `Authorization` header. The JSON body specifies the model, the maximum number of completion tokens, and your question.
