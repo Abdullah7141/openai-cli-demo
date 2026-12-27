@@ -41,7 +41,21 @@ Conversation cleared.
 
 Each follow-up sends the previous successful questions and answers to OpenAI along with your new question. Longer conversations use more input tokens. If a request fails, you can retry without adding the failed turn to history.
 
-Type `/clear` to start fresh with the same settings. Type `exit` or press Ctrl+D to quit. The CLI keeps history in memory only for the current session.
+Type `/clear` to start fresh with the same settings. Type `exit` or press Ctrl+D to quit.
+
+## Save and resume a chat
+
+While using `--chat`, type `/save study` to save the conversation. Start a new session from the same directory and type `/load study` to continue. Both commands work with streaming enabled.
+
+```text
+You: /load study
+Loaded 2 exchanges from .chat-history/study.json
+You: Can you turn those examples into a quiz?
+```
+
+Use letters, numbers, underscores or hyphens for names. Omit the name to use `default.json`. Saving again replaces that file. Loading replaces the current conversation after validation. The next question sends the restored messages to OpenAI.
+
+The CLI saves only when you ask. It writes questions and answers as plain JSON in `.chat-history/`, which this repository ignores. The API key and CLI settings are excluded. Clearing or exiting leaves saved files on disk.
 
 ## Choose the model and token limit
 

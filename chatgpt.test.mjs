@@ -1,7 +1,38 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { askOpenAI, parseCli, runChat } from "./chatgpt.mjs";
+
+test("saved chats resume across sessions and invalid loads preserve context", async (t) => {
+  const historyDir = await mkdtemp(join(tmpdir(), "cli-history-"));
+  t.after(() => rm(historyDir, { recursive: true, force: true }));
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    requests.push(JSON.parse(request.body).messages);
+    return Response.json({ choices: [{ message: { content: "Tokyo" } }] });
+  });
+  const output = new PassThrough();
+  const session = commands => runChat("test-key", { chat: true, historyDir },
+    Readable.from([commands + "\nexit\n"]), output);
+  await session("Capital of Japan?\n/save study\n/clear\n/save");
+  const exchange = [
+    { role: "user", content: "Capital of Japan?" },
+    { role: "assistant", content: "Tokyo" },
+  ];
+  const saved = async name => JSON.parse(await readFile(join(historyDir, name + ".json"), "utf8"));
+  assert.deepEqual(await saved("study"), exchange);
+  assert.deepEqual(await saved("default"), []);
+  await writeFile(join(historyDir, "bad.json"), '[{"role":"system"},{}]');
+  await session("/load study\n/load bad\n/load missing\n/save ../invalid\nWhich island?\n/save\n/clear\n/load\nWhy?");
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[1], [...exchange, { role: "user", content: "Which island?" }]);
+  assert.deepEqual(requests[2], [
+    ...requests[1], { role: "assistant", content: "Tokyo" }, { role: "user", content: "Why?" },
+  ]);
+});
 
 test("chat remembers replies until /clear or the end of the session", async (t) => {
   const requests = [];

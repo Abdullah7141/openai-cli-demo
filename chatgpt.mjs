@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -100,24 +103,64 @@ async function printReply(prompt, apiKey, options, history, output) {
   }
 }
 
+async function saveHistory(directory, path, history) {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const temporary = join(directory, `${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, JSON.stringify(history, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function loadHistory(path) {
+  const messages = JSON.parse(await readFile(path, "utf8"));
+  if (!Array.isArray(messages) || messages.length % 2 !== 0) {
+    throw new Error("Expected a list of complete chat exchanges.");
+  }
+  return messages.map((message, index) => {
+    const role = index % 2 === 0 ? "user" : "assistant";
+    if (message?.role !== role || typeof message.content !== "string" || !message.content.trim()) {
+      throw new Error(`Invalid ${role} message at position ${index + 1}.`);
+    }
+    return { role, content: message.content };
+  });
+}
+
 export async function runChat(apiKey, options, input = process.stdin, output = process.stdout) {
   const lines = createInterface({ input, output, prompt: "You: " });
-  const history = [];
-  output.write("OpenAI CLI · Type /clear to reset the conversation or exit to quit.\n");
+  const directory = options.historyDir ?? ".chat-history";
+  let history = [];
+  output.write("OpenAI CLI · /save [name] · /load [name] · /clear · exit\n");
   lines.prompt();
   for await (const line of lines) {
     const prompt = line.trim();
     if (prompt.toLowerCase() === "exit") break;
-    if (prompt === "/clear") {
-      history.length = 0;
-      output.write("Conversation cleared.\n");
-    } else if (prompt) {
-      try {
+    const command = prompt.match(/^\/(save|load)(?:\s+(.*))?$/);
+    try {
+      if (prompt === "/clear") {
+        history = [];
+        output.write("Conversation cleared.\n");
+      } else if (command) {
+        const name = command[2] ?? "default";
+        if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
+          throw new Error("Use letters, numbers, hyphens or underscores for the chat name.");
+        }
+        const path = join(directory, `${name}.json`);
+        if (command[1] === "save") {
+          await saveHistory(directory, path, history);
+          output.write(`Saved ${path}\n`);
+        } else {
+          history = await loadHistory(path);
+          output.write(`Loaded ${history.length / 2} exchanges from ${path}\n`);
+        }
+      } else if (prompt) {
         const reply = await printReply(prompt, apiKey, options, history, output);
         history.push({ role: "user", content: prompt }, { role: "assistant", content: reply });
-      } catch (error) {
-        output.write(`Error: ${error.message}\n`);
       }
+    } catch (error) {
+      output.write(`Error: ${error.message}\n`);
     }
     if (!lines.closed) lines.prompt();
   }
