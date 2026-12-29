@@ -20,6 +20,23 @@ node chatgpt.mjs --chat --stream --system "Act as an interview coach. Ask one qu
 
 The CLI sends these instructions before the conversation on every request. They stay active after `/clear` and `/load`. Saved JSON contains only questions and answers, so pass `--system` again when starting a new session.
 
+## Check token usage
+
+Add `--usage` to display the API's token counts after each reply.
+
+```sh
+node chatgpt.mjs "What is an API?" --usage
+node chatgpt.mjs --chat --stream --usage
+```
+
+Example output for one request:
+
+```text
+Tokens: 42 input · 18 output · 60 total
+```
+
+Input includes the system prompt and any chat history sent with that request. The counts cover one request at a time and stay out of saved chats. If the API omits the counts, the CLI prints `Token usage unavailable`.
+
 ## Stream replies
 
 Add `--stream` to see text as it arrives. Use it with a single question or throughout a chat.

@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--system "instructions"] [--stream] [--model ID] [--tokens N]';
+const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--system "instructions"] [--stream] [--usage] [--model ID] [--tokens N]';
 
 export function parseCli(args) {
   const { values, positionals } = parseArgs({
@@ -14,6 +14,7 @@ export function parseCli(args) {
     options: {
       chat: { type: "boolean" },
       stream: { type: "boolean" },
+      usage: { type: "boolean" },
       system: { type: "string" },
       model: { type: "string" },
       tokens: { type: "string" },
@@ -34,13 +35,15 @@ export function parseCli(args) {
   }
   const system = values.system?.trim();
   if (system === "") throw new Error("--system requires non-empty instructions.");
-  return { prompt, chat: values.chat, stream: values.stream, model: values.model, tokens, system };
+  return { prompt, chat: values.chat, stream: values.stream, usage: values.usage,
+    model: values.model, tokens, system };
 }
 
 async function readStream(body, onText) {
   if (!body) throw new Error("The API returned no stream.");
   let pending = "";
   let reply = "";
+  let counts;
   // A network chunk can split a UTF-8 character or contain several event lines.
   for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
     const lines = (pending + chunk).split("\n");
@@ -48,9 +51,10 @@ async function readStream(body, onText) {
     for (const line of lines) {
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
-      if (payload === "[DONE]") return reply;
+      if (payload === "[DONE]") return { reply, counts };
       const event = JSON.parse(payload);
       if (event.error) throw new Error(event.error.message ?? "Streaming failed.");
+      if (event.usage) counts = event.usage;
       const text = event.choices?.[0]?.delta?.content;
       if (text) {
         reply += text;
@@ -62,6 +66,11 @@ async function readStream(body, onText) {
 }
 
 export async function askOpenAI(prompt, apiKey, options = {}, history = [], onText) {
+  const { reply } = await requestCompletion(prompt, apiKey, options, history, onText);
+  return reply;
+}
+
+async function requestCompletion(prompt, apiKey, options, history, onText) {
   const { model = "gpt-4o-mini", tokens = 1024 } = options;
   const messages = [...history, { role: "user", content: prompt }];
   if (options.system) messages.unshift({ role: "system", content: options.system });
@@ -74,6 +83,7 @@ export async function askOpenAI(prompt, apiKey, options = {}, history = [], onTe
     body: JSON.stringify({
       model,
       stream: options.stream,
+      stream_options: options.stream && options.usage ? { include_usage: true } : undefined,
       max_completion_tokens: tokens,
       messages,
     }),
@@ -85,11 +95,21 @@ export async function askOpenAI(prompt, apiKey, options = {}, history = [], onTe
     throw new Error(data.error?.message ?? `HTTP ${response.status}`);
   }
 
-  const reply = options.stream
-    ? await readStream(response.body, onText)
-    : (await response.json()).choices?.[0]?.message?.content;
-  if (!reply?.trim()) throw new Error("The API returned no text.");
-  return reply;
+  let result;
+  if (options.stream) {
+    result = await readStream(response.body, onText);
+  } else {
+    const data = await response.json();
+    result = { reply: data.choices?.[0]?.message?.content, counts: data.usage };
+  }
+  if (!result.reply?.trim()) throw new Error("The API returned no text.");
+  return result;
+}
+
+function formatUsage(counts) {
+  const { prompt_tokens: input, completion_tokens: output, total_tokens: total } = counts ?? {};
+  if (![input, output, total].every(Number.isSafeInteger)) return "Token usage unavailable";
+  return `Tokens: ${input} input · ${output} output · ${total} total`;
 }
 
 async function printReply(prompt, apiKey, options, history, output) {
@@ -100,8 +120,9 @@ async function printReply(prompt, apiKey, options, history, output) {
     output.write(text);
   }
   try {
-    const reply = await askOpenAI(prompt, apiKey, options, history, writeText);
+    const { reply, counts } = await requestCompletion(prompt, apiKey, options, history, writeText);
     if (!options.stream) writeText(reply);
+    if (options.usage) output.write(`\n${formatUsage(counts)}`);
     return reply;
   } finally {
     if (started) output.write("\n");

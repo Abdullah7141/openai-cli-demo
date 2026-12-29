@@ -219,3 +219,30 @@ test("streamed chat saves complete replies once and recovers from a dropped stre
     { role: "user", content: "Retry" },
   ]);
 });
+
+for (const stream of [false, true]) {
+  test(`--usage reports per-request counts in ${stream ? "streaming" : "regular"} chat`, async (t) => {
+    const requests = [];
+    t.mock.method(globalThis, "fetch", async (url, request) => {
+      requests.push(JSON.parse(request.body));
+      const usage = requests.length === 1
+        ? { prompt_tokens: 42, completion_tokens: 18, total_tokens: 60 }
+        : null;
+      if (stream) {
+        const summary = JSON.stringify({ choices: [], usage });
+        return new Response(streamEvent("OK") + `data: ${summary}\n\ndata: [DONE]\n\n`);
+      }
+      return Response.json({ choices: [{ message: { content: "OK" } }], usage });
+    });
+    const flags = ["--chat", "--usage"];
+    if (stream) flags.push("--stream");
+    const output = new PassThrough();
+    let transcript = "";
+    output.on("data", chunk => { transcript += chunk; });
+    await runChat("test-key", parseCli(flags), Readable.from(["Hi\nAgain\nexit\n"]), output);
+    assert.deepEqual(requests[0].stream_options, stream ? { include_usage: true } : undefined);
+    assert.match(transcript, /AI: OK\nTokens: 42 input · 18 output · 60 total\n/);
+    assert.match(transcript, /AI: OK\nToken usage unavailable\n/);
+    assert.deepEqual(requests[1].messages[1], { role: "assistant", content: "OK" });
+  });
+}
