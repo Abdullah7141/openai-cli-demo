@@ -1,12 +1,106 @@
 # OpenAI CLI Demo
 
-Ask a single question or start an interactive terminal chat using Node.js and the OpenAI Chat Completions API. The script uses built-in `fetch` and requires no npm packages.
+A Node.js terminal agent for asking questions, analyzing local files and saving Markdown reports. It uses the OpenAI Chat Completions API and built-in Node.js modules.
 
-### Example session
+## Run the offline demo
 
-```console
-$ node chatgpt.mjs "What does API stand for?"
-Application Programming Interface.
+Use Node.js 22 or newer. The demo follows a fixed sequence of local calculations on [sales.csv](sales.csv). It runs without an API key or npm install.
+
+```sh
+git clone https://github.com/Abdullah7141/openai-cli-demo.git
+cd openai-cli-demo
+node chatgpt.mjs --demo
+```
+
+![Terminal demo showing monthly revenue, 50% growth and the leading product](demo.gif)
+
+Add `--report overview.md` to write the same output to a new file.
+
+## Connect to OpenAI
+
+Use Node.js 22 or newer. From this directory, run the offline tests first. They simulate the API and require no key.
+
+```sh
+node --test
+```
+
+For a live request, [create an OpenAI API key](https://platform.openai.com/api-keys). API usage is billed separately from ChatGPT subscriptions.
+
+In macOS Terminal using zsh, run the following command and paste your key at the hidden prompt.
+
+```zsh
+read -rs "OPENAI_API_KEY?OpenAI API key: "
+```
+
+Then export the key for this terminal session and ask a question.
+
+```zsh
+export OPENAI_API_KEY
+node chatgpt.mjs "What does API stand for?"
+```
+
+Run `unset OPENAI_API_KEY` when you're finished. Keep the key out of source files and commits.
+
+[OpenAI API quickstart](https://developers.openai.com/api/docs/quickstart) · [GPT-4o mini model details](https://developers.openai.com/api/docs/models/gpt-4o-mini)
+
+## Analyze a file
+
+Give the agent a question and a file. For example, compare revenue by month and save the answer.
+
+```sh
+node chatgpt.mjs --agent --file sales.csv --report sales-report.md \
+  "Summarize monthly revenue, show the growth calculation and rank products."
+```
+
+For a conversation, omit the question. Try the [inventory sample](inventory.csv) with streaming and token counts.
+
+```sh
+node chatgpt.mjs --agent --file inventory.csv --stream --usage
+```
+
+```text
+You: How many units are in each category?
+You: What percentage of the total is stationery? Show your math.
+You: /report inventory-summary.md
+You: exit
+```
+
+`/report` saves the last answer. Choose a fresh .md filename each time. The CLI writes only to the report path you provide and refuses to overwrite existing files. Use `/save` to preserve the full conversation.
+
+### How the agent works
+
+```mermaid
+flowchart LR
+    A[Question and optional file] --> B[Node.js CLI]
+    B --> C[OpenAI model]
+    C -->|Tool call| D{Local tool}
+    D --> E[Read selected text]
+    D --> F[Group CSV rows]
+    D --> G[Calculate]
+    E --> B
+    F --> B
+    G --> B
+    C -->|Final answer| H[Terminal]
+    H -->|User requests export| I[Markdown report]
+```
+
+The model can choose up to eight tool calls per question. Each result goes back to OpenAI before the next step. Use `--usage` to see each request's token counts.
+
+| Tool | Scope |
+| --- | --- |
+| File reader | One UTF-8 .txt, .md or .csv file up to 512 KiB, read in chunks of 4,000 characters |
+| CSV analysis | Count, sum and mean for a numeric column, optionally grouped by up to 100 distinct values |
+| Calculator | Addition, subtraction, multiplication and division |
+
+CSV files need unique column names, consistent row widths and numeric values without blanks for aggregation. The agent reads a snapshot at startup. Restart to pick up file edits.
+
+**Data sharing.** File metadata, requested excerpts, calculation results and conversation context can be sent to OpenAI. Choose files you are comfortable sharing. The model cannot select another file path. Saved chats contain questions and final answers. To resume analysis, select the file again and use `/load`.
+
+## Single questions
+
+```sh
+node chatgpt.mjs "What does API stand for?"
+node chatgpt.mjs --help
 ```
 
 ## Ask the model to use a calculator
@@ -111,69 +205,8 @@ Both flags are optional. Use either one on its own or combine them.
 
 Run `node chatgpt.mjs --help` for the command syntax. To ask about a flag literally, put the question after `--`, as in `node chatgpt.mjs -- "--tokens means what?"`.
 
-## How the request works
+## Tests and license
 
-This diagram shows what happens when you ask a single question. In interactive chat, you can retry after an API error.
+Run `node --test` to test the CLI offline. GitHub Actions runs the tests and exports the demo report on Node.js 22 and 24.
 
-```mermaid
-flowchart TD
-    A["👤 You type a question in the terminal"]
-    B["⚙️ Node.js checks your question and API key"]
-    C["📤 Node.js sends your question to OpenAI"]
-    D["🤖 OpenAI processes your question"]
-    E{"Was the request successful?"}
-    F["✅ OpenAI returns an answer"]
-    G["💬 The terminal displays the answer"]
-    H["❌ OpenAI returns an error"]
-    I["⚠️ The CLI displays the error and exits with code 1"]
-
-    A --> B --> C --> D --> E
-    E -->|Yes| F --> G
-    E -->|No| H --> I
-
-    style F fill:#166534,color:#fff
-    style G fill:#166534,color:#fff
-    style H fill:#991b1b,color:#fff
-    style I fill:#991b1b,color:#fff
-```
-
-The script reads `OPENAI_API_KEY` from the environment and sends it in the `Authorization` header. The JSON body specifies the model, the maximum number of completion tokens, and your question.
-
-```json
-{
-  "model": "gpt-4o-mini",
-  "max_completion_tokens": 1024,
-  "messages": [
-    { "role": "user", "content": "What does API stand for?" }
-  ]
-}
-```
-
-The answer can be shorter than 1,024 tokens. The script extracts `choices[0].message.content` from the response and prints it. Each run starts a fresh conversation.
-
-## Try it locally
-
-Use Node.js 22 or newer. From this directory, run the offline tests first. They simulate the API and require no key.
-
-```sh
-node --test chatgpt.test.mjs
-```
-
-For a live request, [create an OpenAI API key](https://platform.openai.com/api-keys). API usage is billed separately from ChatGPT subscriptions.
-
-In macOS Terminal using zsh, run the following command and paste your key at the hidden prompt.
-
-```zsh
-read -rs "OPENAI_API_KEY?OpenAI API key: "
-```
-
-Then export the key for this terminal session and ask a question.
-
-```zsh
-export OPENAI_API_KEY
-node chatgpt.mjs "What does API stand for?"
-```
-
-Run `unset OPENAI_API_KEY` when you're finished. Keep the key out of source files and commits.
-
-[OpenAI API quickstart](https://developers.openai.com/api/docs/quickstart) · [GPT-4o mini model details](https://developers.openai.com/api/docs/models/gpt-4o-mini)
+[MIT License](LICENSE)

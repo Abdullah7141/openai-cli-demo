@@ -5,8 +5,12 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { calculate, calculator } from "./calculator.mjs";
+import { createAgent, saveReport } from "./agent.mjs";
 
-const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--calculator] [--system "instructions"] [--stream] [--usage] [--model ID] [--tokens N]';
+const usage = `Usage: node chatgpt.mjs ("question" | --chat) [options]
+       node chatgpt.mjs --agent [--file data.csv] ["question"] [--report result.md]
+       node chatgpt.mjs --demo [--report result.md]
+Options: --calculator --system "instructions" --stream --usage --model ID --tokens N`;
 
 export function parseCli(args) {
   const { values, positionals } = parseArgs({
@@ -14,6 +18,10 @@ export function parseCli(args) {
     allowPositionals: true,
     options: {
       chat: { type: "boolean" },
+      agent: { type: "boolean" },
+      file: { type: "string" },
+      report: { type: "string" },
+      demo: { type: "boolean" },
       calculator: { type: "boolean" },
       stream: { type: "boolean" },
       usage: { type: "boolean" },
@@ -26,7 +34,20 @@ export function parseCli(args) {
   if (values.help) return { help: true };
 
   const prompt = positionals.join(" ").trim();
+  if (values.demo) {
+    if (positionals.length || Object.keys(values).some(key => !["demo", "report"].includes(key))) {
+      throw new Error(usage);
+    }
+    return values;
+  }
+  if (values.file !== undefined && (!values.agent || !values.file.trim())) {
+    throw new Error("Use --agent --file with a file path.");
+  }
+  if (values.agent && !prompt) values.chat = true;
   if (values.chat ? positionals.length > 0 : !prompt) throw new Error(usage);
+  if (values.report !== undefined && (values.chat || !values.report.endsWith(".md"))) {
+    throw new Error("Use --report result.md with a single question or /report result.md in chat.");
+  }
   if (values.model !== undefined && !/^\S+$/.test(values.model)) {
     throw new Error("--model requires a model ID without spaces.");
   }
@@ -59,7 +80,7 @@ async function readStream(body, onText) {
       if (event.usage) counts = event.usage;
       const delta = event.choices?.[0]?.delta;
       for (const part of delta?.tool_calls ?? []) {
-        if (part.index !== 0) throw new Error("Expected one calculator call at a time.");
+        if (part.index !== 0) throw new Error("Expected one tool call at a time.");
         call ??= { function: { name: "", arguments: "" } };
         if (part.id) call.id = part.id;
         if (part.type) call.type = part.type;
@@ -83,24 +104,28 @@ export async function askOpenAI(prompt, apiKey, options = {}, history = [], onTe
 
 async function requestCompletion(prompt, apiKey, options, history, onText) {
   const messages = [...history, { role: "user", content: prompt }];
-  if (options.system) messages.unshift({ role: "system", content: options.system });
+  const agent = options.agent ? options.session ?? await createAgent(options.file) : null;
+  const system = [agent?.instructions, options.system].filter(Boolean).join("\n");
+  if (system) messages.unshift({ role: "system", content: system });
+  const tools = agent?.tools ?? (options.calculator ? [calculator] : undefined);
   const usageReports = [];
-  for (let round = 0; round <= 4; round++) {
-    const { reply, counts, calls } = await sendRequest(messages, apiKey, options, onText);
+  const limit = agent ? 8 : 4;
+  for (let round = 0; round <= limit; round++) {
+    const { reply, counts, calls } = await sendRequest(messages, apiKey, options, onText, tools);
     usageReports.push(counts);
     if (!calls.length) {
       if (!reply?.trim()) throw new Error("The API returned no text.");
       return { reply, usageReports };
     }
-    if (!options.calculator || calls.length !== 1) throw new Error("Unexpected tool request.");
-    if (round === 4) throw new Error("Reached the limit of four calculations per question.");
-    const result = calculate(calls[0]);
+    if (!tools || calls.length !== 1) throw new Error("Unexpected tool request.");
+    if (round === limit) throw new Error(`Reached the limit of ${limit} tool calls per question.`);
+    const result = agent ? agent.execute(calls[0]) : calculate(calls[0]);
     messages.push({ role: "assistant", content: reply || null, tool_calls: calls }, result);
     if (reply && options.stream) onText?.("\n");
   }
 }
 
-async function sendRequest(messages, apiKey, options, onText) {
+async function sendRequest(messages, apiKey, options, onText, tools) {
   const { model = "gpt-4o-mini", tokens = 1024 } = options;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
@@ -110,8 +135,8 @@ async function sendRequest(messages, apiKey, options, onText) {
     },
     body: JSON.stringify({
       model,
-      tools: options.calculator ? [calculator] : undefined,
-      parallel_tool_calls: options.calculator ? false : undefined,
+      tools,
+      parallel_tool_calls: tools ? false : undefined,
       stream: options.stream,
       stream_options: options.stream && options.usage ? { include_usage: true } : undefined,
       max_completion_tokens: tokens,
@@ -182,19 +207,24 @@ async function loadHistory(path) {
 }
 
 export async function runChat(apiKey, options, input = process.stdin, output = process.stdout) {
+  if (options.agent) options = { ...options, session: await createAgent(options.file) };
   const lines = createInterface({ input, output, prompt: "You: " });
   const directory = options.historyDir ?? ".chat-history";
   let history = [];
-  output.write("OpenAI CLI · /save [name] · /load [name] · /clear · exit\n");
+  output.write("OpenAI CLI · /save [name] · /load [name] · /report file.md · /clear · exit\n");
   lines.prompt();
   for await (const line of lines) {
     const prompt = line.trim();
     if (prompt.toLowerCase() === "exit") break;
-    const command = prompt.match(/^\/(save|load)(?:\s+(.*))?$/);
+    const command = prompt.match(/^\/(save|load|report)(?:\s+(.*))?$/);
     try {
       if (prompt === "/clear") {
         history = [];
         output.write("Conversation cleared.\n");
+      } else if (command?.[1] === "report") {
+        const path = command[2] ?? "report.md";
+        await saveReport(path, history.at(-1)?.content);
+        output.write(`Saved ${path}\n`);
       } else if (command) {
         const name = command[2] ?? "default";
         if (!/^[a-zA-Z0-9_-]+$/.test(name)) {
@@ -225,13 +255,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const options = parseCli(process.argv.slice(2));
     if (options.help) {
       console.log(usage);
+    } else if (options.demo) {
+      const { demo } = await import("./demo.mjs");
+      const reply = await demo();
+      console.log(reply);
+      if (options.report) await saveReport(options.report, reply);
     } else {
       const apiKey = process.env.OPENAI_API_KEY?.trim();
       if (!apiKey) throw new Error("Set OPENAI_API_KEY before running this script.");
       if (options.chat) {
         await runChat(apiKey, options);
       } else {
-        await printReply(options.prompt, apiKey, options, [], process.stdout);
+        const reply = await printReply(options.prompt, apiKey, options, [], process.stdout);
+        if (options.report) await saveReport(options.report, reply);
       }
     }
   } catch (error) {
