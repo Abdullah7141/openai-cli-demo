@@ -9,6 +9,17 @@ $ node chatgpt.mjs "What does API stand for?"
 Application Programming Interface.
 ```
 
+## Ask the model to use a calculator
+
+```sh
+node chatgpt.mjs "Use the calculator to find 18% of 2450" --calculator --usage
+node chatgpt.mjs --chat --calculator --stream
+```
+
+With `--calculator`, the model can request addition, subtraction, multiplication or division. Node.js runs the calculation locally and sends the result back to the model for the final answer. The calculator uses JavaScript numbers, so decimal rounding can occur.
+
+The model decides when to use the tool. Each calculation adds one API request, up to four calculations per question. Use `--usage` to see a token report for each request. Saved chats include the question and final answer only.
+
 ## Set a custom system prompt
 
 Use `--system` to give the assistant a role or specify how it should answer.

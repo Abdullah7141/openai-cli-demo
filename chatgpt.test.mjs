@@ -5,6 +5,70 @@ import { join } from "node:path";
 import test from "node:test";
 import { PassThrough, Readable } from "node:stream";
 import { askOpenAI, parseCli, runChat } from "./chatgpt.mjs";
+import { calculate } from "./calculator.mjs";
+
+function calculatorCall(operation, a, b) {
+  return {
+    id: "math-1",
+    type: "function",
+    function: { name: "calculate", arguments: JSON.stringify({ operation, a, b }) },
+  };
+}
+
+test("calculator accepts only supported arithmetic on finite numbers", () => {
+  for (const [operation, expected] of Object.entries({ add: 8, subtract: 4, multiply: 12, divide: 3 })) {
+    assert.equal(calculate(calculatorCall(operation, 6, 2)).content, String(expected));
+  }
+  assert.throws(() => calculate(calculatorCall("divide", 1, 0)), /zero/);
+  assert.throws(() => calculate(calculatorCall("add", "1", 2)), /Invalid/);
+  assert.throws(() => calculate(calculatorCall("eval", 1, 2)), /Invalid/);
+  assert.throws(() => calculate(calculatorCall("multiply", 1e300, 1e300)), /range/);
+});
+
+for (const stream of [false, true]) {
+  test(`calculator returns the correct tool result with streaming set to ${stream}`, async (t) => {
+    const requests = [];
+    const call = calculatorCall("multiply", 0.18, 2450);
+    const usage = { prompt_tokens: 8, completion_tokens: 2, total_tokens: 10 };
+    t.mock.method(globalThis, "fetch", async (url, request) => {
+      requests.push(JSON.parse(request.body));
+      const first = requests.length === 1;
+      if (!stream) {
+        const message = first ? { tool_calls: [call] } : { content: "441" };
+        return Response.json({ choices: [{ message }], usage });
+      }
+      const args = call.function.arguments;
+      const parts = [
+        { ...call, index: 0, function: { name: "calculate", arguments: args.slice(0, 12) } },
+        { index: 0, function: { arguments: args.slice(12) } },
+      ];
+      const events = first ? parts.map(part => {
+        const delta = { tool_calls: [part] };
+        return `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
+      }).join("") : streamEvent("441");
+      return new Response(events + `data: ${JSON.stringify({ usage })}\n\ndata: [DONE]\n\n`);
+    });
+    const options = parseCli(["--chat", "--calculator", "--usage"]);
+    options.stream = stream;
+    const output = new PassThrough();
+    let transcript = "";
+    output.on("data", chunk => { transcript += chunk; });
+    await runChat("test-key", options, Readable.from(["18% of 2450?\nAgain\nexit\n"]), output);
+    assert.equal(requests[0].tools[0].function.name, "calculate");
+    assert.deepEqual(requests[1].messages.at(-2).tool_calls, [call]);
+    assert.deepEqual(requests[1].messages.at(-1), { role: "tool", tool_call_id: call.id, content: "441" });
+    assert.deepEqual(requests[2].messages.map(m => m.role), ["user", "assistant", "user"]);
+    assert.equal(transcript.match(/Tokens: 8 input/g)?.length, 3);
+  });
+}
+
+test("repeated calculator calls stop after four calculations", async (t) => {
+  const message = { tool_calls: [calculatorCall("add", 1, 2)] };
+  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ choices: [{ message }] }));
+  await assert.rejects(askOpenAI("Add", "test-key", { calculator: true }), /limit/);
+  assert.equal(fetchMock.mock.callCount(), 5);
+});
 
 test("single prompts accept instructions separately from the question", async (t) => {
   const options = parseCli(["Explain closures", "--system", "  Use examples.  "]);

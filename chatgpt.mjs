@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { calculate, calculator } from "./calculator.mjs";
 
-const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--system "instructions"] [--stream] [--usage] [--model ID] [--tokens N]';
+const usage = 'Usage: node chatgpt.mjs ("your question" | --chat) [--calculator] [--system "instructions"] [--stream] [--usage] [--model ID] [--tokens N]';
 
 export function parseCli(args) {
   const { values, positionals } = parseArgs({
@@ -13,6 +14,7 @@ export function parseCli(args) {
     allowPositionals: true,
     options: {
       chat: { type: "boolean" },
+      calculator: { type: "boolean" },
       stream: { type: "boolean" },
       usage: { type: "boolean" },
       system: { type: "string" },
@@ -35,8 +37,7 @@ export function parseCli(args) {
   }
   const system = values.system?.trim();
   if (system === "") throw new Error("--system requires non-empty instructions.");
-  return { prompt, chat: values.chat, stream: values.stream, usage: values.usage,
-    model: values.model, tokens, system };
+  return { ...values, prompt, tokens, system };
 }
 
 async function readStream(body, onText) {
@@ -44,6 +45,7 @@ async function readStream(body, onText) {
   let pending = "";
   let reply = "";
   let counts;
+  let call;
   // A network chunk can split a UTF-8 character or contain several event lines.
   for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
     const lines = (pending + chunk).split("\n");
@@ -51,11 +53,20 @@ async function readStream(body, onText) {
     for (const line of lines) {
       if (!line.startsWith("data:")) continue;
       const payload = line.slice(5).trim();
-      if (payload === "[DONE]") return { reply, counts };
+      if (payload === "[DONE]") return { reply, counts, calls: call ? [call] : [] };
       const event = JSON.parse(payload);
       if (event.error) throw new Error(event.error.message ?? "Streaming failed.");
       if (event.usage) counts = event.usage;
-      const text = event.choices?.[0]?.delta?.content;
+      const delta = event.choices?.[0]?.delta;
+      for (const part of delta?.tool_calls ?? []) {
+        if (part.index !== 0) throw new Error("Expected one calculator call at a time.");
+        call ??= { function: { name: "", arguments: "" } };
+        if (part.id) call.id = part.id;
+        if (part.type) call.type = part.type;
+        call.function.name += part.function?.name ?? "";
+        call.function.arguments += part.function?.arguments ?? "";
+      }
+      const text = delta?.content;
       if (text) {
         reply += text;
         onText?.(text);
@@ -71,9 +82,26 @@ export async function askOpenAI(prompt, apiKey, options = {}, history = [], onTe
 }
 
 async function requestCompletion(prompt, apiKey, options, history, onText) {
-  const { model = "gpt-4o-mini", tokens = 1024 } = options;
   const messages = [...history, { role: "user", content: prompt }];
   if (options.system) messages.unshift({ role: "system", content: options.system });
+  const usageReports = [];
+  for (let round = 0; round <= 4; round++) {
+    const { reply, counts, calls } = await sendRequest(messages, apiKey, options, onText);
+    usageReports.push(counts);
+    if (!calls.length) {
+      if (!reply?.trim()) throw new Error("The API returned no text.");
+      return { reply, usageReports };
+    }
+    if (!options.calculator || calls.length !== 1) throw new Error("Unexpected tool request.");
+    if (round === 4) throw new Error("Reached the limit of four calculations per question.");
+    const result = calculate(calls[0]);
+    messages.push({ role: "assistant", content: reply || null, tool_calls: calls }, result);
+    if (reply && options.stream) onText?.("\n");
+  }
+}
+
+async function sendRequest(messages, apiKey, options, onText) {
+  const { model = "gpt-4o-mini", tokens = 1024 } = options;
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -82,6 +110,8 @@ async function requestCompletion(prompt, apiKey, options, history, onText) {
     },
     body: JSON.stringify({
       model,
+      tools: options.calculator ? [calculator] : undefined,
+      parallel_tool_calls: options.calculator ? false : undefined,
       stream: options.stream,
       stream_options: options.stream && options.usage ? { include_usage: true } : undefined,
       max_completion_tokens: tokens,
@@ -95,15 +125,10 @@ async function requestCompletion(prompt, apiKey, options, history, onText) {
     throw new Error(data.error?.message ?? `HTTP ${response.status}`);
   }
 
-  let result;
-  if (options.stream) {
-    result = await readStream(response.body, onText);
-  } else {
-    const data = await response.json();
-    result = { reply: data.choices?.[0]?.message?.content, counts: data.usage };
-  }
-  if (!result.reply?.trim()) throw new Error("The API returned no text.");
-  return result;
+  if (options.stream) return readStream(response.body, onText);
+  const data = await response.json();
+  const message = data.choices?.[0]?.message;
+  return { reply: message?.content, counts: data.usage, calls: message?.tool_calls ?? [] };
 }
 
 function formatUsage(counts) {
@@ -120,9 +145,11 @@ async function printReply(prompt, apiKey, options, history, output) {
     output.write(text);
   }
   try {
-    const { reply, counts } = await requestCompletion(prompt, apiKey, options, history, writeText);
+    const { reply, usageReports } = await requestCompletion(prompt, apiKey, options, history, writeText);
     if (!options.stream) writeText(reply);
-    if (options.usage) output.write(`\n${formatUsage(counts)}`);
+    if (options.usage) {
+      for (const counts of usageReports) output.write(`\n${formatUsage(counts)}`);
+    }
     return reply;
   } finally {
     if (started) output.write("\n");
